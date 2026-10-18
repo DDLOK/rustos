@@ -1,8 +1,12 @@
 RustOS change list. Newest on top. Installed systems show this in "What's new" after an update.
 Each "== RustOS x.y ==" line starts a version. publish.bat adds a line under the newest version for you.
 
+== RustOS 3.2 ==
+- fixed bugs
+- Fix: the on-screen keyboard no longer covers the login screen on PCs and laptops without a touchscreen. It now appears only when a touchscreen is found (or on the iPad edition). Change it in RustOS Center (Look and iPad) or with  sudo rustos-login-keyboard on | off | auto
+- New quick fix: .debug fix loginkeyboard
+
 == RustOS 3.1 ==
-- nothing dma
 - New hardware development tools for FPGA boards and DMA-capable PCIe devices (optional: nothing changes unless you use them)
 - New .debug dma: lists every PCIe device with its driver (lspci -nnk), the running kernel, headers, IOMMU status, VFIO modules, kernel settings, USB FPGA cables and serial ports, DKMS and FPGA tools, each marked supported, unavailable (with a fix) or untested
 - Protected VFIO: give one PCIe device to a user-space driver or a development VM with  sudo rustos-devhw vfio bind <slot>  (keep / forget for every start, release to give it back). Only with the IOMMU on; bridges, the screen's graphics card, disks in use and devices that share an IOMMU group with a busy device are refused. RustOS never turns the IOMMU off, never uses VFIO no-IOMMU mode and never touches /dev/mem

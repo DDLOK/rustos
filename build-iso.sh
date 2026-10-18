@@ -109,6 +109,7 @@ file_permissions+=(
   ["/usr/local/bin/rustos-game"]="0:0:755"
   ["/usr/local/bin/rustos-center"]="0:0:755"
   ["/usr/local/bin/rustos-devhw"]="0:0:755"
+  ["/usr/local/bin/rustos-login-keyboard"]="0:0:755"
   ["/usr/share/kio/servicemenus/rustos-scan-virus.desktop"]="0:0:755"
   ["/usr/share/kio/servicemenus/rustos-run-game.desktop"]="0:0:755"
   ["/etc/sudoers.d/10-wheel"]="0:0:440"

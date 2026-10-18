@@ -197,7 +197,7 @@ else
   install -Dm644 /etc/pacman.d/hooks/rustos-bootloader.hook /mnt/etc/pacman.d/hooks/rustos-bootloader.hook
   for f in rustos-update-event rustos-update-notify rustos-update-center rustos-gaming \
            rustos-restorepoint rustos-rollback rustos-run-exe rustos-apps rustos-switch rustos-education rustos-antivirus rustos-exe-center rustos-ipad-mode rustos-debug rustos-bootsplash rustos-channel \
-           rustos-performance rustos-game rustos-center rustos-devhw; do
+           rustos-performance rustos-game rustos-center rustos-devhw rustos-login-keyboard; do
     install -Dm755 "/usr/local/bin/$f" "/mnt/usr/local/bin/$f"
   done
   for f in etc/pacman.d/hooks/rustos-update-event.hook \
@@ -222,7 +222,8 @@ else
            usr/share/rustos/center/center_core.py usr/share/rustos/center/rustos_center.py usr/share/applications/rustos-center.desktop \
            etc/gamemode.ini etc/udev/rules.d/61-rustos-power.rules etc/systemd/system/rustos-performance.service \
            etc/udev/rules.d/70-rustos-fpga.rules etc/udev/rules.d/71-rustos-vfio.rules usr/lib/sysusers.d/rustos-dev.conf \
-           etc/systemd/system/rustos-vfio.service usr/share/rustos/hardware-dev.txt; do
+           etc/systemd/system/rustos-vfio.service usr/share/rustos/hardware-dev.txt \
+           etc/udev/rules.d/62-rustos-touch.rules etc/systemd/system/rustos-login-keyboard.service; do
     install -Dm644 "/$f" "/mnt/$f"
   done
   mkdir -p /mnt/etc/systemd/user/default.target.wants /mnt/var/lib/rustos
@@ -290,6 +291,8 @@ systemctl enable sddm NetworkManager bluetooth systemd-timesyncd fstrim.timer
 systemctl enable rustos-update.timer reflector.timer paccache.timer
 systemctl enable power-profiles-daemon || true
 systemctl enable rustos-performance.service || true      # RustOS 3.0 power and game settings
+systemctl enable rustos-login-keyboard.service || true   # login screen keyboard only with a touchscreen
+[ -x /usr/local/bin/rustos-login-keyboard ] && /usr/local/bin/rustos-login-keyboard boot || true
 if [ "$(systemd-detect-virt 2>/dev/null)" = microsoft ]; then
   systemctl enable hv_kvp_daemon hv_vss_daemon hv_fcopy_daemon || true
 fi

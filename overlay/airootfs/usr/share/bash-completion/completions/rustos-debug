@@ -8,7 +8,7 @@ _rustos_debug() {
          channel) w="beta stable" ;;
          dma) w="check devices usb dkms vfio access iommu-on help" ;;
          center) w="home updates apps gaming power antivirus education look mods windows devhw system" ;;
-         fix)  w="plasma audio network dns time pacman-lock keyring ipad flatpak fonts icons initramfs grub bootsplash mirrors exe" ;;
+         fix)  w="plasma audio network dns time pacman-lock keyring ipad flatpak fonts icons initramfs grub bootsplash mirrors exe loginkeyboard" ;;
          mod)  w="new edit delete $(rustos-debug _names 2>/dev/null | tr '\n' ' ')" ;;
        esac ;;
     3) [ "${COMP_WORDS[1]}" = mod ] && case $prev in new) w="" ;; edit|delete) w="$(ls ~/.config/rustos/mods 2>/dev/null | sed 's/\.sh$//')" ;; *) w="on off toggle status" ;; esac ;;

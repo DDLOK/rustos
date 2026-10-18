@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# The on-screen keyboard on the login screen (SDDM).
+#   rustos-login-keyboard            show the setting and what it does on this PC
+#   rustos-login-keyboard auto       on only when a touchscreen is found, or on the ARM/iPad edition (the default)
+#   rustos-login-keyboard on | off   always / never
+# Runs at every start (rustos-login-keyboard.service) and when a touchscreen is plugged in, so "auto" stays right.
+# It applies the next time the login screen starts (log out, or restart).
+set -u
+R=${RUSTOS_LOGINKB_ROOT:-}
+SETTING=$R/etc/rustos/login-keyboard
+DROPIN=$R/etc/sddm.conf.d/zz-rustos-login-keyboard.conf
+ARCH=${RUSTOS_LOGINKB_ARCH:-$(uname -m)}
+
+has_touch() {
+  [ -n "${RUSTOS_LOGINKB_TOUCH:-}" ] && { [ "$RUSTOS_LOGINKB_TOUCH" = 1 ]; return; }
+  grep -qs '^E:ID_INPUT_TOUCHSCREEN=1' /run/udev/data/c13:* 2>/dev/null \
+    || udevadm info --export-db 2>/dev/null | grep -q 'ID_INPUT_TOUCHSCREEN=1'
+}
+setting() { local s; s=$(cat "$SETTING" 2>/dev/null); case "$s" in on|off|auto) echo "$s" ;; *) echo auto ;; esac; }
+wanted() {   # wanted -> on|off, and why
+  case "$(setting)" in
+    on)  echo "on (set by hand)" ;;
+    off) echo "off (set by hand)" ;;
+    *)   if has_touch; then echo "on (a touchscreen was found)"
+         elif [ "$ARCH" != x86_64 ]; then echo "on (ARM / iPad edition)"
+         else echo "off (no touchscreen)"; fi ;;
+  esac
+}
+apply() {
+  local w; w=$(wanted)
+  if [ "${w%% *}" = on ]; then
+    [ -d /usr/lib/qt6/qml/QtQuick/VirtualKeyboard ] || [ -n "$R" ] || echo "Note: qt6-virtualkeyboard is not installed, so SDDM cannot show it (sudo pacman -S qt6-virtualkeyboard)." >&2
+    mkdir -p "${DROPIN%/*}"
+    printf '[General]\n# written by rustos-login-keyboard: %s\nInputMethod=qtvirtualkeyboard\n' "$w" > "$DROPIN.new" && mv "$DROPIN.new" "$DROPIN"
+  else
+    rm -f "$DROPIN"
+  fi
+}
+
+case "${1:-status}" in
+  status)
+    echo "Login screen keyboard: $(wanted)   setting: $(setting)"
+    echo "Change it: sudo rustos-login-keyboard on | off | auto   (applies at the next login screen)" ;;
+  boot) apply ;;
+  auto|on|off)
+    if [ "$(id -u)" != 0 ] && [ -z "$R" ]; then exec sudo "$0" "$@"; fi
+    mkdir -p "${SETTING%/*}"
+    if [ "$1" = auto ] && [ ! -e "$SETTING" ]; then :; else echo "$1" > "$SETTING"; fi
+    apply
+    echo "Login screen keyboard: $(wanted). You see it the next time the login screen starts." ;;
+  *) echo "Use: rustos-login-keyboard [status | auto | on | off]"; exit 2 ;;
+esac

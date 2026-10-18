@@ -533,6 +533,7 @@ cmd_fix() {
   $ME fix bootsplash    the boot screen causes trouble: turn it off
   $ME fix mirrors       downloads are slow: pick the fastest package servers
   $ME fix exe           the EXE Center or RustOS Center window does not open: reinstall what it needs
+  $ME fix loginkeyboard the on-screen keyboard covers the login screen: turn it off (no touchscreen)
 EOF
       ;;
     plasma)
@@ -580,6 +581,9 @@ EOF
       need_root reflector --save /etc/pacman.d/mirrorlist --protocol https --latest 20 --sort rate && ok "Fastest servers picked" ;;
     exe)
       need_root pacman -S --needed --noconfirm python-pyqt6 icoutils && ok "Done. Open RustOS Center or the EXE Center again." ;;
+    loginkeyboard|keyboard)
+      if have rustos-login-keyboard; then need_root rustos-login-keyboard off && ok "No on-screen keyboard on the login screen any more (back to automatic: sudo rustos-login-keyboard auto)"
+      else need_root sh -c 'printf "[General]\nInputMethod=\n" > /etc/sddm.conf.d/zz-rustos-login-keyboard.conf' && ok "Login screen keyboard off"; fi ;;
     *) bad "Unknown fix: $1"; cmd_fix; return 1 ;;
   esac
 }

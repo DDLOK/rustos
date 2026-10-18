@@ -23,7 +23,7 @@ put() { # put <mode> <source> <destination-in-package>
 for f in neofetch rustos-branding rustos-first-login rustos-update rustos-autoupdate rustos-bootloader-update \
          rustos-update-event rustos-update-notify rustos-update-center rustos-gaming \
          rustos-restorepoint rustos-rollback rustos-run-exe rustos-apps rustos-switch rustos-education rustos-antivirus rustos-exe-center rustos-ipad-mode rustos-debug rustos-bootsplash rustos-channel \
-         rustos-performance rustos-game rustos-center rustos-devhw; do
+         rustos-performance rustos-game rustos-center rustos-devhw rustos-login-keyboard; do
   put 755 "$OV/usr/local/bin/$f" "usr/local/bin/$f"
 done
 put 644 "$OV/etc/systemd/system/rustos-update.service" etc/systemd/system/rustos-update.service
@@ -63,6 +63,8 @@ put 644 "$OV/usr/share/applications/rustos-center.desktop"          usr/share/ap
 put 644 "$OV/etc/gamemode.ini"                                      etc/gamemode.ini
 put 644 "$OV/etc/udev/rules.d/61-rustos-power.rules"                etc/udev/rules.d/61-rustos-power.rules
 put 644 "$OV/etc/systemd/system/rustos-performance.service"         etc/systemd/system/rustos-performance.service
+put 644 "$OV/etc/udev/rules.d/62-rustos-touch.rules"                etc/udev/rules.d/62-rustos-touch.rules
+put 644 "$OV/etc/systemd/system/rustos-login-keyboard.service"      etc/systemd/system/rustos-login-keyboard.service
 put 644 "$OV/etc/udev/rules.d/70-rustos-fpga.rules"                 etc/udev/rules.d/70-rustos-fpga.rules
 put 644 "$OV/etc/udev/rules.d/71-rustos-vfio.rules"                 etc/udev/rules.d/71-rustos-vfio.rules
 put 644 "$OV/usr/lib/sysusers.d/rustos-dev.conf"                    usr/lib/sysusers.d/rustos-dev.conf
@@ -172,6 +174,9 @@ rustos_setup() {
   systemctl enable rustos-performance.service 2>/dev/null || true
   # RustOS 3.1: the rustos-vfio group (hardware development; nobody is in it until they ask)
   systemd-sysusers rustos-dev.conf 2>/dev/null || true
+  # RustOS 3.2: the login screen keyboard only with a touchscreen (it covered the login on normal laptops)
+  systemctl enable rustos-login-keyboard.service 2>/dev/null || true
+  /usr/local/bin/rustos-login-keyboard boot 2>/dev/null || true
   udevadm control --reload 2>/dev/null || true
   [ -d /run/systemd/system ] && /usr/local/bin/rustos-performance apply 2>/dev/null || true
   /usr/local/bin/rustos-branding || true

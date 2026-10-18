@@ -1522,6 +1522,10 @@ class Main(QMainWindow):
                           button('Touch only (keep my desktop)', lambda: self.ipad(['touch'])),
                           button('Normal desktop', lambda: self.ipad(['off'])),
                           button('Touch keyboard', lambda: self.detach([ip, 'keyboard']))))
+        self.lk_loginkb = combo([('Automatic: only with a touchscreen', 'auto'), ('Always', 'on'), ('Never', 'off')])
+        self.lk_loginkb_now = label('', 'muted')
+        cv.addLayout(hrow(label('On-screen keyboard on the login screen:'), self.lk_loginkb,
+                          button('Apply', self.apply_loginkb), self.lk_loginkb_now))
         v.addWidget(c)
         v.addStretch(1)
         return sa
@@ -1542,8 +1546,19 @@ class Main(QMainWindow):
         self.lk_banner.setChecked('# >>> rustos-mod:nobanner >>>' not in bashrc)
         if core.IS_PC:
             self.lk_boot.setText('Now: ' + ('ON' if core.bootsplash_on() else 'off'))
+        rc, kb = core.sh([core.tool('rustos-login-keyboard'), 'status'], 6)
+        first = kb.strip().splitlines()[0] if kb.strip() else ''
+        self.lk_loginkb_now.setText(first.replace('Login screen keyboard: ', 'Now: ').split('   setting:')[0])
+        setting = first.rsplit('setting: ', 1)[-1].strip() if 'setting: ' in first else 'auto'
+        i = self.lk_loginkb.findData(setting)
+        self.lk_loginkb.setCurrentIndex(max(i, 0))
         rc, out = core.sh([core.tool('rustos-ipad-mode'), 'status'], 6)
         self.lk_ipad.setText('Now: ' + (out.strip().splitlines()[0] if out.strip() else 'off'))
+
+    def apply_loginkb(self):
+        self.run('Login screen keyboard: ' + str(self.lk_loginkb.currentData()),
+                 [core.tool('rustos-login-keyboard'), str(self.lk_loginkb.currentData())], True,
+                 lambda *_: self.load_look(), show=lambda _l: True)
 
     def pick_accent(self):
         st = core.look_state()

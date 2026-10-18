@@ -1,0 +1,2 @@
+# RustOS: a touchscreen appeared, so the login screen may show the on-screen keyboard (setting "auto").
+ACTION=="add", SUBSYSTEM=="input", ENV{ID_INPUT_TOUCHSCREEN}=="1", RUN+="/usr/local/bin/rustos-login-keyboard boot"

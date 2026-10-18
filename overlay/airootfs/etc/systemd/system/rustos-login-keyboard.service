@@ -1,0 +1,11 @@
+[Unit]
+Description=RustOS: on-screen keyboard on the login screen only with a touchscreen (rustos-login-keyboard)
+After=systemd-udev-trigger.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rustos-login-keyboard boot
+
+[Install]
+WantedBy=multi-user.target

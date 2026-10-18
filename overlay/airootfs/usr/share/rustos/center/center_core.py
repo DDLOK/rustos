@@ -519,6 +519,7 @@ FIXES = [
     ('initramfs', 'Rebuild start-up files', 'After a driver problem', True),
     ('grub', 'Rebuild boot menu', 'Windows missing from the GRUB menu', True),
     ('bootsplash', 'Boot screen off', 'The boot screen causes trouble', True),
+    ('loginkeyboard', 'Login keyboard off', 'The on-screen keyboard covers the login screen', True),
     ('exe', 'Repair the app windows', 'The EXE Center or RustOS Center window does not open', True),
 ]
 
