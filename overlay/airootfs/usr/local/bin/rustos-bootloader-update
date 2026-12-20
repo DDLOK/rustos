@@ -6,7 +6,11 @@
 . /etc/rustos/bootloader.conf
 case "$BOOTLOADER" in
   grub)
-    if [ "$UEFI" = 1 ]; then
+    if [ "$UEFI" = 1 ] && [ "${SECUREBOOT:-0}" = 1 ] && [ -x /usr/local/bin/rustos-secureboot ]; then
+      # Secure Boot (RustOS 4.0): GRUB must be rebuilt with its modules inside and signed again,
+      # or the next start stops with a Secure Boot error
+      /usr/local/bin/rustos-secureboot grub || true
+    elif [ "$UEFI" = 1 ]; then
       grub-install --target=x86_64-efi --efi-directory="$ESP_DIR" --bootloader-id=RustOS --recheck || true
       [ "$SHARED_ESP" = 1 ] || grub-install --target=x86_64-efi --efi-directory="$ESP_DIR" --removable --recheck || true
     else

@@ -2,7 +2,7 @@
 _rustos_debug() {
   local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} w=""
   case $COMP_CWORD in
-    1) w="selftest channel help info update logs services net gpu disk report fix mods mod mainmod version boot temp battery top usb ports wine packages history restore clean speed bench watch crash env display sound bluetooth power center dma" ;;
+    1) w="selftest channel help info update logs services net gpu disk report fix mods mod mainmod version boot temp battery top usb ports wine packages history restore clean speed bench watch crash env display sound bluetooth power center dma secureboot fortnite" ;;
     2) case $prev in
          logs) w="boot last kernel update" ;;
          channel) w="beta stable" ;;

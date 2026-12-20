@@ -999,6 +999,17 @@ class Main(QMainWindow):
         self.g_zen_btn = button('Install the zen kernel', self.zen_kernel)
         cv.addLayout(hrow(self.g_zen_btn))
         v.addWidget(c)
+
+        c, cv = card('Fortnite and Secure Boot (experimental)',
+                     'Fortnite runs on Linux in beta, but its anti-cheat needs Secure Boot, TPM 2.0 and a signed '
+                     'anti-cheat kernel. Fortnite mode adds that kernel as a separate start entry: your normal RustOS '
+                     'stays as it is. Epic decides who may play, so it is not a promise. Each step opens a terminal '
+                     'and asks before it changes anything.')
+        cv.addLayout(hrow(button('Check this PC', lambda: self.terminal(B + '/rustos-fortnite check')),
+                          button('🔒 Turn on Secure Boot', lambda: self.terminal('sudo ' + B + '/rustos-secureboot setup')),
+                          button('🔒 Set up Fortnite mode', lambda: self.terminal('sudo ' + B + '/rustos-fortnite setup')),
+                          button('🔒 Restart into Fortnite mode', lambda: self.terminal('sudo ' + B + '/rustos-fortnite play'))))
+        v.addWidget(c)
         v.addStretch(1)
         return sa
 

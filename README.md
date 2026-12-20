@@ -343,3 +343,17 @@ and `latest.json` is written next to it).
   (NVMe / SSD / hard disk), logs capped at 200 MB, and 15-second shutdown timeout.
 - `power-profiles-daemon` gives a Performance / Balanced / Power saver switch in the battery menu.
 - Check it yourself after a boot: `fastfetch` shows RAM used. Numbers differ per PC, so I have not promised any.
+
+## Secure Boot and Fortnite mode (4.0)
+- **Secure Boot:** `sudo rustos-secureboot setup` (GRUB or systemd-boot, UEFI only). It installs sbctl, makes RustOS keys,
+  keeps Microsoft's keys and signs the boot loader and kernels. The firmware must be in Setup Mode to take the keys:
+  the tool explains how and can restart into the firmware setup. `rustos-secureboot status` shows where you are.
+- **Fortnite mode (experimental):** Fortnite on Linux (beta since December 2026) needs Easy Anti-Cheat Linux v2:
+  Secure Boot with a key Epic trusts, TPM 2.0, IOMMU on, kernel lockdown, signed modules, kexec off, BPF LSM.
+  Arch's own kernel is not on Epic's list, so `sudo rustos-fortnite setup` adds CachyOS's signed anti-cheat kernel
+  (`linux-cachyos-eac`) with CachyOS's signed systemd-boot as a separate firmware start entry. CachyOS is used ONLY
+  through /etc/rustos/pacman-fortnite.conf, so normal updates never swap Arch packages for CachyOS ones.
+  Run it BEFORE `rustos-secureboot setup` (so the CachyOS key is enrolled too), or enroll again afterwards.
+  `sudo rustos-fortnite play` starts Fortnite mode once; `rustos-fortnite check` shows what is still missing.
+  Not supported: virtual machines, encrypted RustOS disks, NVIDIA cards older than GTX 900, tournaments.
+

@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# RustOS Secure Boot (RustOS 4.0). Turns UEFI Secure Boot on for RustOS with your own keys (sbctl),
+# keeps the Microsoft keys so Windows, dual boot and graphics cards keep working, and signs the boot loader
+# and kernels. Kernel updates are signed again by themselves (sbctl's pacman hook).
+#
+#   rustos-secureboot              same as status
+#   rustos-secureboot status       is Secure Boot on? setup mode? keys? what is signed?
+#   sudo rustos-secureboot setup   step by step: install sbctl, make keys, enroll them, sign everything
+#   sudo rustos-secureboot enroll  enroll the keys again (for example after Fortnite mode added its key)
+#   sudo rustos-secureboot sign    sign the boot loader and kernels again
+#   sudo rustos-secureboot grub    reinstall GRUB the Secure Boot way (used by the boot loader update hook)
+#
+# Works with GRUB and systemd-boot. Limine and rEFInd: switch to GRUB or systemd-boot first.
+# Never signs the CachyOS EAC kernel used by Fortnite mode: it must keep its own signature.
+set -u
+SYS=${RUSTOS_SB_SYS:-/sys}
+ETC=${RUSTOS_SB_ETC:-/etc}
+CONF="$ETC/rustos/bootloader.conf"
+EFIVARS="$SYS/firmware/efi/efivars"
+GUID_GLOBAL=8be4df61-93ca-11d2-aa0d-e98c0c3b0c8c
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\e[1m'; R=$'\e[0m'; OR=$'\e[38;5;208m'; GR=$'\e[38;5;42m'; RD=$'\e[38;5;203m'; YL=$'\e[38;5;221m'
+else B=""; R=""; OR=""; GR=""; RD=""; YL=""; fi
+ok()   { printf '  %s✓%s %s\n' "$GR" "$R" "$*"; }
+bad()  { printf '  %s✗%s %s\n' "$RD" "$R" "$*"; }
+warn() { printf '  %s!%s %s\n' "$YL" "$R" "$*"; }
+say()  { printf '%s\n' "$*"; }
+title(){ printf '\n%s%s== %s ==%s\n' "$B" "$OR" "$*" "$R"; }
+die()  { printf '\n%s%s%s\n' "$RD" "$*" "$R"; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+need_root() { [ "$(id -u)" = 0 ] || die "Run it with sudo:  sudo rustos-secureboot $*"; }
+yes_no() { # yes_no "question"  -> 0 for yes
+  local a; read -r -p "$1 [y/N] " a || return 1
+  case "$a" in y|Y|yes|Yes|YES) return 0 ;; esac; return 1
+}
+
+# ------------------------------------------------------------------ facts about this PC
+is_uefi() { [ -d "$SYS/firmware/efi" ]; }
+efivar_byte() { # efivar_byte <Name>  -> the variable's value byte, or nothing
+  local f="$EFIVARS/$1-$GUID_GLOBAL"
+  [ -r "$f" ] || return 0
+  od -An -t u1 -j4 -N1 "$f" 2>/dev/null | tr -d ' \n'
+}
+sb_state()    { case "$(efivar_byte SecureBoot)" in 1) echo on ;; 0) echo off ;; *) echo unknown ;; esac; }
+setup_mode()  { case "$(efivar_byte SetupMode)"  in 1) echo yes ;; 0) echo no ;; *) echo unknown ;; esac; }
+conf_get() { # conf_get KEY default
+  local v=""
+  [ -r "$CONF" ] && v=$(sed -n "s/^$1=//p" "$CONF" | tail -n1)
+  printf '%s' "${v:-$2}"
+}
+conf_set() { # conf_set KEY VALUE   (keeps the other lines)
+  mkdir -p "$(dirname "$CONF")"
+  touch "$CONF"
+  if grep -q "^$1=" "$CONF"; then sed -i "s|^$1=.*|$1=$2|" "$CONF"; else printf '%s=%s\n' "$1" "$2" >> "$CONF"; fi
+}
+bootloader() { conf_get BOOTLOADER grub; }
+esp_dir()    { conf_get ESP_DIR /boot/efi; }
+sbctl_custom_dir() { # where sbctl looks for extra keys (Fortnite mode puts the CachyOS EAC key there)
+  local d
+  for d in /var/lib/sbctl/keys/custom /usr/share/secureboot/keys/custom; do
+    [ -d "$d" ] && [ -n "$(find "$d" -type f 2>/dev/null | head -n1)" ] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+sbctl_has_keys() { [ -e /var/lib/sbctl/keys/db/db.key ] || [ -e /usr/share/secureboot/keys/db/db.key ]; }
+
+# kernels RustOS signs: every /boot/vmlinuz-*, never the Fortnite mode (CachyOS EAC) kernel
+our_kernels() {
+  local k
+  for k in /boot/vmlinuz-*; do
+    [ -e "$k" ] || continue
+    case "$k" in *cachyos-eac*) continue ;; esac
+    echo "$k"
+  done
+}
+
+# GRUB modules that must be built into GRUB itself: with Secure Boot on, GRUB cannot load module files later.
+GRUB_SB_MODULES="all_video boot btrfs cat chain configfile echo efifwsetup efinet ext2 fat font gettext gfxmenu
+ gfxterm gfxterm_background gzio halt help iso9660 jpeg keystatus loadenv loopback linux ls lsefi lsefimmap
+ lsefisystab memdisk minicmd normal ntfs part_apple part_msdos part_gpt password_pbkdf2 png probe reboot regexp
+ search search_fs_uuid search_fs_file search_label sleep smbios squash4 test true video xfs cpuid play tpm
+ cryptodisk luks luks2 lvm mdraid09 mdraid1x raid5rec raid6rec"
+grub_modules() { # only the ones this GRUB version really has (grub-install stops on a missing one)
+  local dir=${RUSTOS_SB_GRUBDIR:-/usr/lib/grub/x86_64-efi} m out=""
+  for m in $GRUB_SB_MODULES; do [ -e "$dir/$m.mod" ] && out="$out $m"; done
+  printf '%s' "${out# }"
+}
+
+grub_install_sb() { # GRUB built for Secure Boot without shim, then signed
+  local esp; esp=$(esp_dir)
+  local mods; mods=$(grub_modules)
+  [ -n "$mods" ] || die "GRUB's EFI files are missing (/usr/lib/grub/x86_64-efi). Install grub first."
+  grub-install --target=x86_64-efi --efi-directory="$esp" --bootloader-id=RustOS --recheck \
+    --modules="$mods" --disable-shim-lock || return 1
+  if [ "$(conf_get SHARED_ESP 0)" != 1 ]; then
+    grub-install --target=x86_64-efi --efi-directory="$esp" --removable --recheck \
+      --modules="$mods" --disable-shim-lock || true
+  fi
+  grub-mkconfig -o /boot/grub/grub.cfg || true
+}
+
+sign_one() { # sign_one <file> [output]   (sbctl remembers it and signs it again after updates)
+  local f=$1 out=${2:-}
+  [ -e "$f" ] || return 0
+  if [ -n "$out" ]; then sbctl sign -s -o "$out" "$f" >/dev/null && ok "signed ${out}"; else sbctl sign -s "$f" >/dev/null && ok "signed $f"; fi
+}
+
+sign_all() {
+  have sbctl || die "sbctl is not installed. Run:  sudo rustos-secureboot setup"
+  sbctl_has_keys || die "No Secure Boot keys yet. Run:  sudo rustos-secureboot setup"
+  local esp; esp=$(esp_dir)
+  title "Signing the boot loader and kernels"
+  case "$(bootloader)" in
+    grub)
+      sign_one "$esp/EFI/RustOS/grubx64.efi"
+      [ "$(conf_get SHARED_ESP 0)" = 1 ] || sign_one "$esp/EFI/BOOT/BOOTX64.EFI"
+      ;;
+    systemd-boot)
+      sign_one /usr/lib/systemd/boot/efi/systemd-bootx64.efi /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+      bootctl update --graceful >/dev/null 2>&1 || bootctl install >/dev/null 2>&1 || true
+      sign_one "$esp/EFI/systemd/systemd-bootx64.efi"
+      sign_one "$esp/EFI/BOOT/BOOTX64.EFI"
+      ;;
+  esac
+  local k
+  for k in $(our_kernels); do sign_one "$k"; done
+  echo
+  sbctl verify 2>/dev/null | grep -v -i cachyos || true
+}
+
+enroll() {
+  local args=(--microsoft) custom
+  if custom=$(sbctl_custom_dir); then
+    args+=(--custom)
+    ok "Extra keys found in $custom (Fortnite mode's CachyOS key): they are enrolled too"
+  fi
+  say "Enrolling your RustOS keys + Microsoft's keys (Windows, dual boot and graphics cards keep working)..."
+  if sbctl enroll-keys "${args[@]}" --firmware-builtin; then return 0; fi
+  warn "Trying again without the firmware's built-in keys..."
+  sbctl enroll-keys "${args[@]}"
+}
+
+# ------------------------------------------------------------------ commands
+cmd_status() {
+  title "Secure Boot"
+  if ! is_uefi; then bad "This PC started in BIOS (legacy) mode. Secure Boot needs UEFI."; return 0; fi
+  case "$(sb_state)" in on) ok "Secure Boot is ON" ;; off) warn "Secure Boot is off" ;; *) warn "Secure Boot: unknown" ;; esac
+  case "$(setup_mode)" in
+    yes) warn "Setup Mode: yes (ready for  sudo rustos-secureboot setup  to enroll keys)" ;;
+    no)  ok "Setup Mode: no (keys are enrolled)" ;;
+  esac
+  printf '  • Boot loader: %s (EFI partition %s)\n' "$(bootloader)" "$(esp_dir)"
+  if [ -r "$SYS/class/tpm/tpm0/tpm_version_major" ]; then
+    printf '  • TPM: version %s\n' "$(cat "$SYS/class/tpm/tpm0/tpm_version_major")"
+  else
+    printf '  • TPM: not found (turn on TPM / fTPM / PTT in the firmware for Fortnite)\n'
+  fi
+  if have sbctl; then
+    sbctl_has_keys && ok "RustOS Secure Boot keys: made" || warn "RustOS Secure Boot keys: not made yet"
+    [ "$(conf_get SECUREBOOT 0)" = 1 ] && ok "RustOS Secure Boot setup: done" || warn "RustOS Secure Boot setup: not done"
+    if [ "$(id -u)" = 0 ]; then echo; sbctl verify 2>/dev/null | sed 's/^/  /'; fi
+  else
+    printf '  • sbctl: not installed (setup installs it)\n'
+  fi
+}
+
+cmd_setup() {
+  need_root setup
+  is_uefi || die "This PC started in BIOS (legacy) mode. Secure Boot needs UEFI: reinstall RustOS in UEFI mode."
+  local bl; bl=$(bootloader)
+  case "$bl" in
+    grub|systemd-boot) ;;
+    *) die "Your boot loader is $bl. Secure Boot in RustOS works with GRUB and systemd-boot. Reinstall with one of those." ;;
+  esac
+  title "RustOS Secure Boot setup"
+  say "This makes your own Secure Boot keys, adds them to the firmware next to Microsoft's keys,"
+  say "and signs GRUB / systemd-boot and your kernels. Kernel updates are signed again by themselves."
+  echo
+  warn "Before you start: if this PC also has Windows with BitLocker, have the BitLocker recovery key ready."
+  warn "Changing Secure Boot keys can make Windows ask for it once."
+  echo
+  yes_no "Continue?" || exit 0
+
+  if ! have sbctl; then
+    say "Installing sbctl..."
+    pacman -S --needed --noconfirm sbctl || die "Could not install sbctl. Check the internet and try again."
+  fi
+  if ! sbctl_has_keys; then
+    say "Making your RustOS Secure Boot keys..."
+    sbctl create-keys || die "Could not make the keys."
+  else
+    ok "Keys already made"
+  fi
+
+  if [ "$bl" = grub ]; then
+    title "Reinstalling GRUB the Secure Boot way"
+    grub_install_sb || die "GRUB could not be reinstalled. Nothing was enrolled; your PC still starts as before."
+  fi
+  conf_set SECUREBOOT 1
+  sign_all
+
+  if [ "$(setup_mode)" = yes ]; then
+    title "Enrolling the keys"
+    enroll || die "Enrolling failed. Your PC still starts (Secure Boot is still off). Run  sudo rustos-secureboot setup  again."
+    conf_set SB_ENROLLED 1
+    echo
+    ok "Keys enrolled."
+    say "Last step: restart, open the firmware setup (BIOS) and turn Secure Boot ON."
+    say "Some boards call the mode 'Windows UEFI mode' (or 'Other OS' if it will not start)."
+    yes_no "Restart into the firmware setup now?" && systemctl reboot --firmware-setup
+  elif [ "$(conf_get SB_ENROLLED 0)" = 1 ]; then
+    ok "Your keys were enrolled before, and everything is signed again. Done."
+  else
+    title "One more thing: put the firmware in Setup Mode"
+    say "The firmware only takes new keys in Setup Mode. Do this:"
+    say "  1. Restart into the firmware setup (BIOS)."
+    say "  2. Find Secure Boot, set it to Custom mode, and choose 'Clear / Delete all Secure Boot keys'"
+    say "     (or 'Reset to Setup Mode'). Do NOT turn Secure Boot on yet."
+    say "  3. Save, start RustOS, and run  sudo rustos-secureboot setup  again. It enrolls the keys."
+    echo
+    yes_no "Restart into the firmware setup now?" && systemctl reboot --firmware-setup
+  fi
+}
+
+cmd_enroll() {
+  need_root enroll
+  have sbctl && sbctl_has_keys || die "Run  sudo rustos-secureboot setup  first."
+  [ "$(setup_mode)" = yes ] || die "The firmware is not in Setup Mode. Restart into the firmware setup, clear the Secure Boot keys (Setup Mode), then run this again."
+  enroll || die "Enrolling failed. Nothing changed."
+  conf_set SB_ENROLLED 1
+  ok "Keys enrolled. Restart, and turn Secure Boot on in the firmware setup."
+}
+
+case "${1:-status}" in
+  status|"")  cmd_status ;;
+  setup)      cmd_setup ;;
+  enroll)     cmd_enroll ;;
+  sign)       need_root sign; sign_all ;;
+  grub)       need_root grub; grub_install_sb && { have sbctl && sbctl_has_keys && sign_all >/dev/null; true; } ;;
+  modules)    grub_modules; echo ;;                      # for tests and .debug
+  kernels)    our_kernels ;;                             # for tests and .debug
+  help|-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Use: rustos-secureboot status | setup | enroll | sign | grub"; exit 2 ;;
+esac

@@ -23,7 +23,7 @@ put() { # put <mode> <source> <destination-in-package>
 for f in neofetch rustos-branding rustos-first-login rustos-update rustos-autoupdate rustos-bootloader-update \
          rustos-update-event rustos-update-notify rustos-update-center rustos-gaming \
          rustos-restorepoint rustos-rollback rustos-run-exe rustos-apps rustos-switch rustos-education rustos-antivirus rustos-exe-center rustos-ipad-mode rustos-debug rustos-bootsplash rustos-channel \
-         rustos-performance rustos-game rustos-center rustos-devhw rustos-login-keyboard; do
+         rustos-performance rustos-game rustos-center rustos-devhw rustos-login-keyboard rustos-secureboot rustos-fortnite; do
   put 755 "$OV/usr/local/bin/$f" "usr/local/bin/$f"
 done
 put 644 "$OV/etc/systemd/system/rustos-update.service" etc/systemd/system/rustos-update.service

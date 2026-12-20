@@ -1,0 +1,424 @@
+#!/usr/bin/env bash
+# RustOS Fortnite mode (RustOS 4.0, EXPERIMENTAL).
+# Fortnite runs on Linux (beta since December 2026) through Proton and Easy Anti-Cheat Linux v2. EAC v2 only
+# starts on a locked-down PC: Secure Boot on, TPM 2.0, IOMMU on, and a kernel + modules signed by a key that
+# Epic trusts. Plain Arch kernels (and so RustOS's own kernel) are not on that list, so Fortnite mode boots a
+# SEPARATE, signed kernel from CachyOS (an Epic-tested Arch-based distro) with CachyOS's signed systemd-boot.
+# Your normal RustOS stays the default and is not changed. You restart into Fortnite mode when you want to play.
+#
+#   rustos-fortnite              same as check
+#   rustos-fortnite check        is this PC ready? (in Fortnite mode: does it pass the anti-cheat checks?)
+#   sudo rustos-fortnite setup   set up Fortnite mode, step by step (asks before every big step)
+#   sudo rustos-fortnite play    restart into Fortnite mode once (the next normal restart is RustOS again)
+#   sudo rustos-fortnite sync    copy the Fortnite mode kernel to the boot partition again (the pacman hook does this)
+#   sudo rustos-fortnite update  update the Fortnite mode kernel (rustos-update does this daily)
+#   sudo rustos-fortnite remove  take Fortnite mode away again
+#
+# Not a promise: Epic decides who may play. No tournaments on Linux. Steam Deck / SteamOS is not supported by Epic.
+set -u
+SYS=${RUSTOS_FN_SYS:-/sys}
+PROC=${RUSTOS_FN_PROC:-/proc}
+ETC=${RUSTOS_FN_ETC:-/etc}
+KREL=${RUSTOS_FN_KREL:-$(uname -r)}
+ARCH=${RUSTOS_FN_ARCH:-$(uname -m)}
+BLCONF="$ETC/rustos/bootloader.conf"
+FNCONF="$ETC/rustos/fortnite.conf"
+PACCONF_FN="$ETC/rustos/pacman-fortnite.conf"
+HOOK="$ETC/pacman.d/hooks/rustos-fortnite.hook"
+CACHY_KEY=F3B607488DB35A47                      # CachyOS repository key (wiki.cachyos.org)
+CACHY_MIRROR='https://mirror.cachyos.org/repo/$arch/$repo'
+KPKG=linux-cachyos-eac
+KERNEL_FILE=vmlinuz-$KPKG
+INITRD_FILE=initramfs-$KPKG.img
+ENTRY=rustos-fortnite.conf
+LABEL="RustOS Fortnite mode"
+LAUNCHER_PAGE=https://launcher.epicgames.com
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\e[1m'; R=$'\e[0m'; OR=$'\e[38;5;208m'; GR=$'\e[38;5;42m'; RD=$'\e[38;5;203m'; YL=$'\e[38;5;221m'
+else B=""; R=""; OR=""; GR=""; RD=""; YL=""; fi
+MACHINE=0
+res() {  # res <key> ok|bad|warn|info <text>
+  if [ "$MACHINE" = 1 ]; then printf '%s=%s\n' "$1" "$2"; return; fi
+  case "$2" in
+    ok)   printf '  %s✓%s %s\n' "$GR" "$R" "$3" ;;
+    bad)  printf '  %s✗%s %s\n' "$RD" "$R" "$3" ;;
+    warn) printf '  %s!%s %s\n' "$YL" "$R" "$3" ;;
+    *)    printf '  • %s\n' "$3" ;;
+  esac
+}
+say()   { printf '%s\n' "$*"; }
+title() { printf '\n%s%s== %s ==%s\n' "$B" "$OR" "$*" "$R"; }
+die()   { printf '\n%s%s%s\n' "$RD" "$*" "$R"; exit 1; }
+have()  { command -v "$1" >/dev/null 2>&1; }
+need_root() { [ "$(id -u)" = 0 ] || die "Run it with sudo:  sudo rustos-fortnite $*"; }
+yes_no() { local a; read -r -p "$1 [y/N] " a || return 1; case "$a" in y|Y|yes|Yes|YES) return 0 ;; esac; return 1; }
+conf_get() { # conf_get FILE KEY default
+  local v=""; [ -r "$1" ] && v=$(sed -n "s/^$2=//p" "$1" | tail -n1); printf '%s' "${v:-$3}"
+}
+esp_dir() { conf_get "$BLCONF" ESP_DIR /boot/efi; }
+
+# ------------------------------------------------------------------ facts (all readable without root)
+efivar_byte() { local f="$SYS/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-e98c0c3b0c8c"; [ -r "$f" ] && od -An -t u1 -j4 -N1 "$f" 2>/dev/null | tr -d ' \n'; }
+in_fortnite_mode() { case "$KREL" in *cachyos-eac*|*eac-cachyos*) return 0 ;; esac; return 1; }
+cpu_vendor() { awk -F': ' '/^vendor_id/{print $2; exit}' "$PROC/cpuinfo" 2>/dev/null; }
+nvidia_gpu() { # true if an NVIDIA graphics card is in the PC
+  local d
+  for d in "$SYS"/bus/pci/devices/*; do
+    [ -r "$d/vendor" ] || continue
+    [ "$(cat "$d/vendor")" = 0x10de ] || continue
+    case "$(cat "$d/class" 2>/dev/null)" in 0x03*) return 0 ;; esac
+  done
+  return 1
+}
+virt() { have systemd-detect-virt && systemd-detect-virt 2>/dev/null | grep -v '^none$' || true; }
+
+# kernel options for the Fortnite mode boot entry: what EAC Linux v2 checks for
+make_cmdline() { # make_cmdline <root-uuid> <cpu-vendor> [extra...]
+  local uuid=$1 vendor=$2; shift 2
+  local c="root=UUID=$uuid rw"
+  c="$c lockdown=integrity lsm=landlock,lockdown,yama,integrity,bpf module.sig_enforce=1"
+  c="$c sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0"
+  [ "$vendor" = GenuineIntel ] && c="$c intel_iommu=on"
+  [ $# -gt 0 ] && c="$c $*"
+  printf '%s' "$c"
+}
+
+# which signed NVIDIA module package fits (Turing / RTX / GTX 16 and newer: open; Maxwell to Volta: 580xx)
+nvidia_module_pkg() { # nvidia_module_pkg <installed-package-list-file>
+  if grep -qxE 'nvidia-open|nvidia-open-dkms' "$1" 2>/dev/null; then echo "$KPKG-nvidia-open"
+  elif grep -qxE 'nvidia-580xx-dkms|nvidia-580xx|nvidia-580xx-utils' "$1" 2>/dev/null; then echo "$KPKG-nvidia-580xx"
+  else echo ask; fi
+}
+
+cmd_check() {
+  [ "${1:-}" = --machine ] && MACHINE=1
+  [ "$MACHINE" = 1 ] || title "Fortnite on RustOS: is this PC ready?"
+  if [ "$ARCH" != x86_64 ]; then res arch bad "This is not an Intel/AMD PC ($ARCH). Fortnite on Linux needs x86_64."; return 1; fi
+  res arch ok "Intel/AMD 64-bit PC"
+  if [ ! -d "$SYS/firmware/efi" ]; then res uefi bad "Started in BIOS (legacy) mode. Fortnite needs UEFI with Secure Boot."; else res uefi ok "UEFI"; fi
+  case "$(efivar_byte SecureBoot)" in
+    1) res secureboot ok "Secure Boot is on" ;;
+    *) res secureboot bad "Secure Boot is off (sudo rustos-secureboot setup)" ;;
+  esac
+  local tpm; tpm=$(cat "$SYS/class/tpm/tpm0/tpm_version_major" 2>/dev/null)
+  if [ "$tpm" = 2 ]; then res tpm ok "TPM 2.0"; else res tpm bad "No TPM 2.0 (turn on TPM / fTPM / Intel PTT in the firmware setup)"; fi
+  if [ -n "$(ls -A "$SYS/class/iommu" 2>/dev/null)" ]; then res iommu ok "IOMMU is on"
+  else res iommu bad "IOMMU is off (turn on VT-d on Intel or AMD-Vi / IOMMU on AMD in the firmware setup)"; fi
+  if grep -qE '(^| )(iommu=pt|iommu.passthrough=1)( |$)' "$PROC/cmdline" 2>/dev/null; then res passthrough bad "IOMMU passthrough is on (remove iommu=pt)"; fi
+  local v; v=$(virt)
+  [ -n "$v" ] && res vm bad "Running in a virtual machine ($v): the anti-cheat refuses virtual machines"
+  if nvidia_gpu; then res nvidia warn "NVIDIA card: needs a GTX 900 (Maxwell) or newer for Fortnite mode"; fi
+  if in_fortnite_mode; then
+    res mode ok "You are in Fortnite mode (kernel $KREL)"
+    grep -qE '\[(integrity|confidentiality)\]' "$SYS/kernel/security/lockdown" 2>/dev/null \
+      && res lockdown ok "Kernel lockdown: on" || res lockdown bad "Kernel lockdown is off"
+    [ "$(cat "$PROC/sys/kernel/kexec_load_disabled" 2>/dev/null)" = 1 ] \
+      && res kexec ok "kexec: off" || res kexec bad "kexec is not turned off"
+    grep -q 'bpf' "$SYS/kernel/security/lsm" 2>/dev/null \
+      && res bpf ok "BPF security module: on" || res bpf bad "BPF security module is not on"
+    [ "$(cat "$SYS/module/module/parameters/sig_enforce" 2>/dev/null)" = Y ] \
+      && res sigs ok "Only signed kernel modules load" || res sigs bad "Unsigned kernel modules are allowed"
+    have eac-status && [ "$MACHINE" = 0 ] && { echo; say "CachyOS's own check:"; eac-status || true; }
+  else
+    if [ -r "$FNCONF" ]; then res mode info "Fortnite mode is set up. Play with:  sudo rustos-fortnite play"
+    else res mode info "Fortnite mode is not set up yet:  sudo rustos-fortnite setup"; fi
+  fi
+  [ "$MACHINE" = 1 ] && return 0
+  echo
+  say "Every line green in Fortnite mode = the PC side is ready. Epic still decides if Fortnite starts."
+}
+
+# ------------------------------------------------------------------ setup pieces
+write_pacman_conf() { # a copy of your pacman.conf + CachyOS at the END (made fresh every time, so it follows your changes)
+  mkdir -p "$(dirname "$PACCONF_FN")"
+  local mirror="Server = $CACHY_MIRROR"
+  [ -r /etc/pacman.d/cachyos-mirrorlist ] && mirror="Include = /etc/pacman.d/cachyos-mirrorlist"
+  {
+    echo "# Made by rustos-fortnite, used ONLY for the Fortnite mode kernel. Your normal /etc/pacman.conf does not"
+    echo "# use CachyOS, so normal updates never swap Arch packages for CachyOS ones. Do not edit: it is rewritten."
+    sed '/^\[cachyos[^]]*\]/,/^\[/{/^\[cachyos/d;/^[^[]/d}' /etc/pacman.conf
+    printf '\n[cachyos]\n%s\n' "$mirror"
+  } > "$PACCONF_FN"
+}
+
+add_cachyos_repo() {
+  title "CachyOS package source (only for the Fortnite mode kernel)"
+  if ! pacman-key --list-keys "$CACHY_KEY" >/dev/null 2>&1; then
+    say "Getting the CachyOS signing key $CACHY_KEY ..."
+    pacman-key --recv-keys "$CACHY_KEY" --keyserver keyserver.ubuntu.com || die "Could not get the CachyOS key. Check the internet."
+    pacman-key --lsign-key "$CACHY_KEY" || die "Could not trust the CachyOS key."
+  fi
+  write_pacman_conf
+  pacman --config "$PACCONF_FN" -Sy || die "Could not reach the CachyOS package server."
+  if [ ! -r /etc/pacman.d/cachyos-mirrorlist ]; then
+    pacman --config "$PACCONF_FN" -S --needed --noconfirm cachyos/cachyos-keyring cachyos/cachyos-mirrorlist || true
+    write_pacman_conf
+  fi
+}
+
+pick_packages() { # prints the packages to install
+  local list=/tmp/rustos-fn-pkgs.txt
+  pacman -Qq > "$list" 2>/dev/null
+  local p=("cachyos/$KPKG" cachyos/cachyos-eac-signing-key)
+  if nvidia_gpu; then
+    local n; n=$(nvidia_module_pkg "$list")
+    if [ "$n" = ask ]; then
+      say "" >&2
+      say "Your NVIDIA card: is it a GTX 16xx / RTX (or newer)? Then the 'open' driver fits." >&2
+      say "GTX 900 / 1000 series (Maxwell, Pascal) or Volta: the 580xx driver. Older cards cannot use Fortnite mode." >&2
+      local a; read -r -p "Type open or 580xx: " a </dev/tty
+      case "$a" in 580*) n="$KPKG-nvidia-580xx" ;; *) n="$KPKG-nvidia-open" ;; esac
+    fi
+    p+=("cachyos/$n")
+  fi
+  printf '%s\n' "${p[@]}"
+}
+
+signed_sdboot() { # downloads CachyOS's signed systemd-boot (not installed: it is tied to CachyOS's systemd) and copies it
+  local esp=$1 tmp f url pkgfile
+  url=$(pacman --config "$PACCONF_FN" -Sp --print-format '%l' cachyos/systemd-boot-cachyos-signed 2>/dev/null | tail -n1)
+  [ -n "$url" ] || { echo "systemd-boot-cachyos-signed not found in the CachyOS repository." >&2; return 1; }
+  pacman --config "$PACCONF_FN" -Sw --noconfirm cachyos/systemd-boot-cachyos-signed >/dev/null || return 1
+  pkgfile="/var/cache/pacman/pkg/${url##*/}"
+  [ -r "$pkgfile" ] || { echo "Downloaded package not found: $pkgfile" >&2; return 1; }
+  tmp=$(mktemp -d)
+  bsdtar -xf "$pkgfile" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+  f=$(find "$tmp" -name 'systemd-bootx64.efi.signed' | head -n1)
+  [ -n "$f" ] || f=$(find "$tmp" -iname 'systemd-bootx64.efi' | head -n1)
+  [ -n "$f" ] || f=$(find "$tmp" -iname '*x64*.efi*' | head -n1)
+  [ -n "$f" ] || { rm -rf "$tmp"; echo "No signed systemd-boot file in the package." >&2; return 1; }
+  install -Dm644 "$f" "$esp/EFI/rustos-fortnite/systemd-bootx64.efi"
+  printf '%s\n' "${url##*/}" > "$esp/EFI/rustos-fortnite/VERSION"
+  rm -rf "$tmp"
+}
+
+copy_kernel() { # GRUB keeps kernels outside the EFI partition; systemd-boot can only read the EFI partition
+  local esp=$1 dst
+  [ -r "/boot/$KERNEL_FILE" ] || { echo "/boot/$KERNEL_FILE is missing." >&2; return 1; }
+  [ -r "/boot/$INITRD_FILE" ] || mkinitcpio -p "$KPKG" || return 1
+  if [ "$esp" = /boot ]; then return 0; fi
+  dst="$esp/rustos-fortnite"
+  mkdir -p "$dst"
+  local need have_kb
+  need=$(du -ck "/boot/$KERNEL_FILE" "/boot/$INITRD_FILE" /boot/*-ucode.img 2>/dev/null | tail -n1 | cut -f1)
+  have_kb=$(df --output=avail -k "$esp" | tail -n1 | tr -d ' ')
+  local old; old=$(du -sk "$dst" 2>/dev/null | cut -f1)
+  if [ $(( have_kb + ${old:-0} )) -lt $(( need + 10240 )) ]; then
+    echo "The EFI partition is too small: Fortnite mode needs about $(( need / 1024 + 10 )) MB free there, it has $(( have_kb / 1024 )) MB." >&2
+    return 1
+  fi
+  cp -f "/boot/$KERNEL_FILE" "/boot/$INITRD_FILE" "$dst/"         # cp keeps the kernel's CachyOS signature
+  for f in /boot/intel-ucode.img /boot/amd-ucode.img; do [ -r "$f" ] && cp -f "$f" "$dst/"; done
+  sync
+}
+
+write_entry() {
+  local esp=$1 uuid extra="" prefix="/rustos-fortnite"
+  [ "$esp" = /boot ] && prefix=""
+  uuid=$(findmnt -no UUID /)
+  [ -n "$uuid" ] || return 1
+  pacman -Q plymouth >/dev/null 2>&1 && extra="quiet splash" || extra="quiet"
+  mkdir -p "$esp/loader/entries"
+  {
+    echo "title   RustOS - Fortnite mode (anti-cheat kernel)"
+    echo "linux   $prefix/$KERNEL_FILE"
+    [ -r "$esp$prefix/intel-ucode.img" ] && echo "initrd  $prefix/intel-ucode.img"
+    [ -r "$esp$prefix/amd-ucode.img" ] && echo "initrd  $prefix/amd-ucode.img"
+    echo "initrd  $prefix/$INITRD_FILE"
+    echo "options $(make_cmdline "$uuid" "$(cpu_vendor)" "$extra")"
+  } > "$esp/loader/entries/$ENTRY"
+  # GRUB users have no systemd-boot menu: make Fortnite mode its only, default entry, with no menu editor
+  [ -e "$esp/loader/loader.conf" ] || printf 'default %s\ntimeout 2\neditor no\n' "$ENTRY" > "$esp/loader/loader.conf"
+}
+
+efi_entry_num() { efibootmgr 2>/dev/null | awk -v l="$LABEL" 'index($0, l) && /^Boot[0-9A-Fa-f]{4}/ {print substr($1, 5, 4); exit}'; }
+
+add_efi_entry() {
+  local esp=$1 src disk part order
+  [ -n "$(efi_entry_num)" ] && return 0
+  src=$(findmnt -no SOURCE "$esp")
+  disk="/dev/$(lsblk -no PKNAME "$src" | head -n1)"
+  part=$(cat "/sys/class/block/${src##*/}/partition" 2>/dev/null)
+  [ -n "$part" ] && [ -b "$disk" ] || { echo "Could not find the EFI partition's disk." >&2; return 1; }
+  order=$(efibootmgr 2>/dev/null | sed -n 's/^BootOrder: //p')
+  efibootmgr --create --disk "$disk" --part "$part" --label "$LABEL" \
+    --loader '\EFI\rustos-fortnite\systemd-bootx64.efi' >/dev/null || return 1
+  # efibootmgr puts a new entry FIRST; put the old order back so RustOS stays the normal start
+  local n; n=$(efi_entry_num)
+  [ -n "$order" ] && [ -n "$n" ] && efibootmgr -o "$order,$n" >/dev/null
+  return 0
+}
+
+write_hook() {
+  mkdir -p "$(dirname "$HOOK")"
+  cat > "$HOOK" <<EOF
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = $KPKG
+Target = $KPKG-*
+Target = intel-ucode
+Target = amd-ucode
+Target = mkinitcpio
+
+[Action]
+Description = Updating RustOS Fortnite mode...
+When = PostTransaction
+Exec = /usr/local/bin/rustos-fortnite sync
+EOF
+}
+
+eac_key_ready() { # the CachyOS EAC key must be where sbctl picks it up for enrolling
+  local d
+  for d in /var/lib/sbctl/keys/custom /usr/share/secureboot/keys/custom; do
+    [ -d "$d" ] && [ -n "$(find "$d" -type f 2>/dev/null | head -n1)" ] && return 0
+  done
+  return 1
+}
+
+cmd_setup() {
+  need_root setup
+  [ "$ARCH" = x86_64 ] || die "Fortnite on Linux needs an Intel/AMD PC. This is $ARCH."
+  [ -d "$SYS/firmware/efi" ] || die "This PC started in BIOS (legacy) mode. Fortnite mode needs UEFI."
+  [ -d /run/archiso ] && die "Install RustOS first. Fortnite mode cannot be set up on the live USB."
+  local esp; esp=$(esp_dir)
+  mountpoint -q "$esp" || die "The EFI partition is not mounted at $esp."
+  case "$(findmnt -no SOURCE /)" in /dev/mapper/*|/dev/dm-*) die "Your RustOS disk is encrypted. Fortnite mode does not support that yet." ;; esac
+  local v; v=$(virt); [ -n "$v" ] && die "RustOS runs in a virtual machine ($v). The anti-cheat refuses virtual machines: set it up on a real PC."
+
+  title "RustOS Fortnite mode (experimental)"
+  say "What this does:"
+  say "  1. Adds CachyOS as a package source ONLY for the Fortnite mode kernel (your normal updates do not use it)."
+  say "  2. Installs CachyOS's anti-cheat kernel ($KPKG), signed with a key Epic's anti-cheat checks for."
+  say "  3. Adds a separate 'RustOS Fortnite mode' start entry. Your normal RustOS stays the default, unchanged."
+  say "  4. Secure Boot: enrolls RustOS keys + Microsoft's + the CachyOS anti-cheat key (rustos-secureboot)."
+  echo
+  say "Good to know:"
+  say "  - Epic tests Fortnite on CachyOS, not on RustOS. This is the same kernel, but no one can promise Epic lets it in."
+  say "  - In Fortnite mode, drivers you built yourself (DKMS, VirtualBox and so on) do not load. Normal RustOS is not affected."
+  say "  - Have your BitLocker recovery key ready if Windows is on this PC (Secure Boot key changes can ask for it)."
+  echo
+  yes_no "Set up Fortnite mode now?" || exit 0
+
+  add_cachyos_repo
+  title "Installing the anti-cheat kernel"
+  mapfile -t PK < <(pick_packages)
+  say "Installing: ${PK[*]}"
+  if nvidia_gpu; then
+    say "${YL}NVIDIA: if pacman asks to REPLACE your nvidia-utils with the CachyOS one, answer N and stop here.${R}"
+    say "${YL}(It would change the driver of your normal RustOS too.)${R}"
+  fi
+  pacman --config "$PACCONF_FN" -S --needed "${PK[@]}" || die "The kernel could not be installed. Nothing else was changed."
+  pacman -Q "$KPKG" >/dev/null 2>&1 || die "$KPKG is not installed."
+
+  title "Start entry"
+  signed_sdboot "$esp" || die "Could not get CachyOS's signed systemd-boot."
+  copy_kernel "$esp" || die "Could not copy the Fortnite mode kernel to the EFI partition."
+  write_entry "$esp" || die "Could not write the Fortnite mode start entry."
+  add_efi_entry "$esp" || die "Could not add the '$LABEL' start entry to the firmware."
+  write_hook
+  {
+    echo "ESP=$esp"
+    echo "PACKAGES=${PK[*]}"
+    echo "SETUP_DATE=$(date +%F)"
+  } > "$FNCONF"
+  echo; say "${GR}Fortnite mode is installed.${R}"
+
+  title "Secure Boot keys"
+  if ! eac_key_ready; then
+    say "${YL}The CachyOS anti-cheat key was not found where sbctl looks for it.${R}"
+    say "Its files:"; pacman -Ql cachyos-eac-signing-key 2>/dev/null | sed 's/^/   /'
+    say "Enroll it the way the CachyOS wiki (Easy Anti-Cheat page) explains, then run:  rustos-fortnite check"
+  elif [ "$(conf_get "$BLCONF" SB_ENROLLED 0)" = 1 ]; then
+    say "Your Secure Boot keys were enrolled BEFORE Fortnite mode, so the CachyOS key is not in the firmware yet."
+    say "  1. Restart into the firmware setup, clear the Secure Boot keys (Setup Mode), save."
+    say "  2. In RustOS run:  sudo rustos-secureboot enroll   then turn Secure Boot back on."
+  else
+    say "Now turn on Secure Boot (it enrolls the CachyOS key too):  sudo rustos-secureboot setup"
+  fi
+  echo
+  say "Then:"
+  say "  - Get the Epic Games Launcher Preview (AppImage) from $LAUNCHER_PAGE"
+  say "  - sudo rustos-fortnite play   restarts into Fortnite mode once. There, run  rustos-fortnite check"
+}
+
+cmd_sync() {
+  need_root sync
+  [ -r "$FNCONF" ] || exit 0
+  local esp; esp=$(conf_get "$FNCONF" ESP "$(esp_dir)")
+  mountpoint -q "$esp" || { echo "Fortnite mode: EFI partition not mounted, skipped."; exit 0; }
+  write_pacman_conf
+  copy_kernel "$esp" || { echo "Fortnite mode: could not copy the kernel (see above)."; exit 0; }
+  write_entry "$esp" || true
+  # a newer signed systemd-boot from CachyOS?
+  local url; url=$(pacman --config "$PACCONF_FN" -Sp --print-format '%l' cachyos/systemd-boot-cachyos-signed 2>/dev/null | tail -n1)
+  if [ -n "$url" ] && [ "${url##*/}" != "$(cat "$esp/EFI/rustos-fortnite/VERSION" 2>/dev/null)" ]; then
+    signed_sdboot "$esp" || echo "Fortnite mode: could not refresh the signed systemd-boot (the old one stays)."
+  fi
+  echo "Fortnite mode is up to date."
+}
+
+cmd_update() { # only the Fortnite mode packages; never lets CachyOS replace anything else
+  need_root update
+  [ -r "$FNCONF" ] || exit 0
+  read -r -a PK <<< "$(conf_get "$FNCONF" PACKAGES "")"
+  [ ${#PK[@]} -gt 0 ] || exit 0
+  write_pacman_conf
+  pacman --config "$PACCONF_FN" -Sy >/dev/null 2>&1 || { echo "Fortnite mode: CachyOS not reachable, skipped."; exit 0; }
+  local plan; plan=$(pacman --config "$PACCONF_FN" -S --needed --print-format '%r/%n' "${PK[@]}" 2>/dev/null) || { echo "Fortnite mode: update not possible right now, skipped."; exit 0; }
+  [ -n "$plan" ] || { echo "Fortnite mode kernel is up to date."; exit 0; }
+  # anything other than the Fortnite mode packages themselves (for example a CachyOS nvidia-utils): do not touch it
+  local line extra=""
+  while read -r line; do
+    case " ${PK[*]} " in *" $line "*) ;; *) extra="$extra $line" ;; esac
+  done <<< "$plan"
+  if [ -n "$extra" ]; then
+    echo "Fortnite mode: the update would also change:$extra - skipped. Update it by hand:  sudo pacman --config $PACCONF_FN -S ${PK[*]}"
+    exit 0
+  fi
+  pacman --config "$PACCONF_FN" -S --needed --noconfirm "${PK[@]}" || echo "Fortnite mode: kernel update failed (the old one stays)."
+}
+
+cmd_play() {
+  need_root play
+  [ -r "$FNCONF" ] || die "Fortnite mode is not set up. Run:  sudo rustos-fortnite setup"
+  local n esp; n=$(efi_entry_num); esp=$(conf_get "$FNCONF" ESP "$(esp_dir)")
+  [ -n "$n" ] || die "The '$LABEL' start entry is missing. Run:  sudo rustos-fortnite setup   again."
+  efibootmgr --bootnext "$n" >/dev/null || die "Could not choose Fortnite mode for the next start."
+  bootctl --esp-path="$esp" set-oneshot "$ENTRY" >/dev/null 2>&1 || true
+  say "The next start is Fortnite mode (only once: restart again to get normal RustOS back)."
+  [ "$(efivar_byte SecureBoot)" = 1 ] || say "${YL}Secure Boot is off right now: Fortnite will not pass the anti-cheat until it is on.${R}"
+  yes_no "Restart now?" && systemctl reboot
+}
+
+cmd_remove() {
+  need_root remove
+  [ -r "$FNCONF" ] || { say "Fortnite mode is not set up."; exit 0; }
+  yes_no "Remove Fortnite mode (its start entry, kernel and files)?" || exit 0
+  local n esp; n=$(efi_entry_num); esp=$(conf_get "$FNCONF" ESP "$(esp_dir)")
+  [ -n "$n" ] && efibootmgr -b "$n" -B >/dev/null
+  rm -rf "$esp/EFI/rustos-fortnite" "$esp/rustos-fortnite" "$esp/loader/entries/$ENTRY"
+  if [ -r "$esp/loader/loader.conf" ] && grep -q "^default $ENTRY" "$esp/loader/loader.conf" \
+     && [ -z "$(ls -A "$esp/loader/entries" 2>/dev/null)" ]; then rm -rf "$esp/loader"; fi
+  rm -f "$HOOK"
+  read -r -a PK <<< "$(conf_get "$FNCONF" PACKAGES "")"
+  local names=(); for p in "${PK[@]}"; do names+=("${p#*/}"); done
+  [ ${#names[@]} -gt 0 ] && pacman -Rns "${names[@]}" || true
+  rm -f "$FNCONF" "$PACCONF_FN"
+  say "Fortnite mode removed. Your Secure Boot keys stay (sudo rustos-secureboot status)."
+}
+
+case "${1:-check}" in
+  check|status|"") shift || true; cmd_check "$@" ;;
+  setup)   cmd_setup ;;
+  play)    cmd_play ;;
+  sync)    cmd_sync ;;
+  update)  cmd_update ;;
+  remove)  cmd_remove ;;
+  cmdline) shift; make_cmdline "$@"; echo ;;          # for tests
+  nvidia-pkg) shift; nvidia_module_pkg "$1" ;;        # for tests
+  help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Use: rustos-fortnite check | setup | play | sync | update | remove"; exit 2 ;;
+esac

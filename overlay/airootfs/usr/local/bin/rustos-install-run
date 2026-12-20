@@ -197,7 +197,7 @@ else
   install -Dm644 /etc/pacman.d/hooks/rustos-bootloader.hook /mnt/etc/pacman.d/hooks/rustos-bootloader.hook
   for f in rustos-update-event rustos-update-notify rustos-update-center rustos-gaming \
            rustos-restorepoint rustos-rollback rustos-run-exe rustos-apps rustos-switch rustos-education rustos-antivirus rustos-exe-center rustos-ipad-mode rustos-debug rustos-bootsplash rustos-channel \
-           rustos-performance rustos-game rustos-center rustos-devhw rustos-login-keyboard; do
+           rustos-performance rustos-game rustos-center rustos-devhw rustos-login-keyboard rustos-secureboot rustos-fortnite; do
     install -Dm755 "/usr/local/bin/$f" "/mnt/usr/local/bin/$f"
   done
   for f in etc/pacman.d/hooks/rustos-update-event.hook \

@@ -1,6 +1,15 @@
 RustOS change list. Newest on top. Installed systems show this in "What's new" after an update.
 Each "== RustOS x.y ==" line starts a version. publish.bat adds a line under the newest version for you.
 
+== RustOS 4.0 ==
+- New: UEFI Secure Boot for RustOS. sudo rustos-secureboot setup makes your own keys, keeps Microsoft's keys (Windows, dual boot and graphics cards keep working) and signs GRUB or systemd-boot and your kernels. Kernel updates are signed again by themselves. Check it with .debug secureboot
+- New: Fortnite mode (experimental). Fortnite runs on Linux in beta, but its anti-cheat needs Secure Boot, TPM 2.0 and a signed kernel. sudo rustos-fortnite setup adds CachyOS's anti-cheat kernel as a separate start entry; your normal RustOS stays the default and unchanged. sudo rustos-fortnite play restarts into it once. Epic decides who may play, so it is not a promise
+- New: rustos-fortnite check (or .debug fortnite) shows what your PC still needs for the anti-cheat: Secure Boot, TPM 2.0, IOMMU and, in Fortnite mode, kernel lockdown, signed modules and the BPF security module
+- RustOS Center, Gaming: new Fortnite and Secure Boot card (check the PC, turn on Secure Boot, set up and start Fortnite mode)
+- Fix: boot loader updates no longer break Secure Boot (GRUB is rebuilt the Secure Boot way and signed again)
+- Fix: removed the old "Windows App Support" menu entry from the live USB. It could not start (the EXE Center replaced it in 2.6)
+- Fix: RustOS tools in the project folder are executable again (RustOS Center, Gaming setup, Update Center, update popups)
+
 == RustOS 3.2 ==
 - fixed bugs
 - Fix: the on-screen keyboard no longer covers the login screen on PCs and laptops without a touchscreen. It now appears only when a touchscreen is found (or on the iPad edition). Change it in RustOS Center (Look and iPad) or with  sudo rustos-login-keyboard on | off | auto

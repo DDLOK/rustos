@@ -67,6 +67,8 @@ ${B}Look around${R}
   $ME clean             free up disk space (old packages, unused parts, caches)
   $ME power             battery mode, CPU turbo, FPS caps, game boost (RustOS 3.0)
   $ME dma [devices|usb|dkms]   hardware development: PCIe devices, drivers, IOMMU, VFIO, kernel config, FPGA boards
+  $ME secureboot        Secure Boot: on or off, keys, what is signed (RustOS 4.0)
+  $ME fortnite          is this PC ready for Fortnite? (Fortnite mode, RustOS 4.0)
   $ME center [page]     open RustOS Center (pages: updates apps gaming power antivirus look mods devhw system)
 
 ${B}Fix things${R}
@@ -806,6 +808,8 @@ case "$sub" in
   dma|devhw|fpga)     if have rustos-devhw; then if [ -n "${1:-}" ]; then rustos-devhw "$@"; else rustos-devhw check; fi
                       else bad "rustos-devhw is missing: run a RustOS update"; exit 1; fi ;;
   power|perf)         rustos-performance status; echo; info "Change it in RustOS Center (Battery and power), or: sudo rustos-performance mode auto|performance|balanced|battery" ;;
+  secureboot|sb)      rustos-secureboot status; echo; info "Turn it on:  sudo rustos-secureboot setup" ;;
+  fortnite|eac)       rustos-fortnite check ;;
   center)             if [ -n "${1:-}" ]; then setsid -f rustos-center --page "$1" >/dev/null 2>&1; else setsid -f rustos-center >/dev/null 2>&1; fi ;;
   top)                cmd_top ;;
   usb)                cmd_usb ;;

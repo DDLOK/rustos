@@ -62,6 +62,11 @@ if ! timeout 3h pacman -Su --noconfirm --noprogressbar; then
   notify "The automatic update failed. Open a terminal and run: sudo rustos-update --now"
   exit 1
 fi
+# RustOS 4.0 Fortnite mode: its anti-cheat kernel comes from CachyOS, so it is updated on its own (safely)
+if [ -r /etc/rustos/fortnite.conf ] && [ -x /usr/local/bin/rustos-fortnite ]; then
+  echo "Updating the Fortnite mode kernel..."
+  /usr/local/bin/rustos-fortnite update || true
+fi
 if command -v flatpak >/dev/null 2>&1; then
   echo "Updating Flatpak apps..."
   flatpak update -y --noninteractive || true
